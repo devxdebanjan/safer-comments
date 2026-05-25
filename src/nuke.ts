@@ -185,18 +185,8 @@ async function handleNuke (nukeProps: NukeProps, context: Context): Promise<void
 
         console.log(`${nukeProps.target.id}: /u/${currentUsername} successfully ${toastVerbage} ${actionResult.commentsActioned} ${pluralize("comment", actionResult.commentsActioned)} in ${nukeEnd - commentGatherEnd}ms.`);
 
-        if (nukeProps.remove) {
-            try {
-                await context.modLog.add({
-                    action: nukeProps.target instanceof Comment ? "removecomment" : "removelink",
-                    target: nukeProps.target.id,
-                    details: "comment-mop app",
-                    description: `${currentUsername} used comment-mop to ${logVerbage} all comments of this post.`,
-                });
-            } catch (e: unknown) {
-                console.error(`Failed to add modlog for ${nukeProps.target.id}.`, (e as Error).message);
-            }
-        }
+        // Custom modLog.add removed due to Devvit SDK bug. 
+        // Reddit automatically creates a Mod Log entry when you call comment.remove() or lock().
 
         context.ui.showToast({
             text: `Successfully ${toastVerbage} comments! Refresh the page to see the cleanup.`,
