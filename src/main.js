@@ -49,22 +49,34 @@ Devvit.addSettings([
         defaultValue: 24,
     },
     {
-        type: 'boolean',
-        name: 'global_disable_static',
-        label: 'Globally Disable Static Notifiers',
-        defaultValue: false,
+        type: 'select',
+        name: 'global_status_static',
+        label: 'Static Notifier Status (Global)',
+        options: [
+            { label: 'Enabled', value: 'enabled' },
+            { label: 'Disabled', value: 'disabled' },
+        ],
+        defaultValue: ['enabled'],
     },
     {
-        type: 'boolean',
-        name: 'global_disable_velocity',
-        label: 'Globally Disable Velocity Notifiers',
-        defaultValue: false,
+        type: 'select',
+        name: 'global_status_velocity',
+        label: 'Velocity Notifier Status (Global)',
+        options: [
+            { label: 'Enabled', value: 'enabled' },
+            { label: 'Disabled', value: 'disabled' },
+        ],
+        defaultValue: ['enabled'],
     },
     {
-        type: 'boolean',
-        name: 'global_disable_old_post',
-        label: 'Globally Disable Old Post Notifiers',
-        defaultValue: false,
+        type: 'select',
+        name: 'global_status_old_post',
+        label: 'Old Post Notifier Status (Global)',
+        options: [
+            { label: 'Enabled', value: 'enabled' },
+            { label: 'Disabled', value: 'disabled' },
+        ],
+        defaultValue: ['enabled'],
     },
 ]);
 // Helper to convert window string to ms
@@ -239,7 +251,7 @@ Devvit.addTrigger({
         const cooldownMs = safeCooldownHours * 60 * 60 * 1000;
         // Phase 1: Old Post Evaluation
         if (postAgeMs > oldPostWindowMs) {
-            if (settings.global_disable_old_post === true || config.old_post_untracked === 'true')
+            if (settings.global_status_old_post?.[0] === 'disabled' || config.old_post_untracked === 'true')
                 return; // Exit if untracked
             const lockExists = await context.redis.get(`dead_lock:${postId}`);
             if (lockExists)
@@ -251,13 +263,13 @@ Devvit.addTrigger({
                 await context.redis.set(`dead_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
                 await context.redis.del(`dead_count:${postId}`);
                 const messageBody = `A dead post has received comments exceeding the threshold.\n\nPost: https://reddit.com${post.permalink}`;
-                await sendModmail(postId, messageBody, context);
+                await sendModmail(postId, messageBody, context, post);
             }
         }
         // Phase 2: Variable Notifier Evaluation (Static & Velocity)
         else {
             // 2A. Static Multi-Stage Evaluation
-            if (settings.global_disable_static !== true && config.static_untracked !== 'true') {
+            if (settings.global_status_static?.[0] !== 'disabled' && config.static_untracked !== 'true') {
                 const staticThreshStr = config.static_thresholds || settings.default_static_thresholds || '20, 50, 100';
                 const staticArr = staticThreshStr.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
                 const currentStage = Number(config.static_stage || '0');
@@ -267,12 +279,12 @@ Devvit.addTrigger({
                         // Advance the stage
                         await context.redis.hSet(`config:${postId}`, { static_stage: (currentStage + 1).toString() });
                         const messageBody = `Static threshold Stage ${currentStage + 1} (${target} comments) reached for post!\n\nPost: https://reddit.com${post.permalink}`;
-                        await sendModmail(postId, messageBody, context);
+                        await sendModmail(postId, messageBody, context, post);
                     }
                 }
             }
             // 2B. Velocity Evaluation
-            if (settings.global_disable_velocity !== true && config.velocity_untracked !== 'true') {
+            if (settings.global_status_velocity?.[0] !== 'disabled' && config.velocity_untracked !== 'true') {
                 const velThresh = config.velocity_threshold ? Number(config.velocity_threshold) : Number(settings.default_velocity_threshold || 10);
                 const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : Number(settings.default_velocity_window || 60) * 60 * 1000;
                 if (velWinMs > 0 && velThresh > 0) {
@@ -285,7 +297,7 @@ Devvit.addTrigger({
                             // Strict cooldown lock instead of window lock
                             await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
                             const messageBody = `Velocity threshold (${velThresh} comments in ${velWinMs / 60000} mins) reached!\n\nPost: https://reddit.com${post.permalink}`;
-                            await sendModmail(postId, messageBody, context);
+                            await sendModmail(postId, messageBody, context, post);
                         }
                     }
                 }
@@ -294,7 +306,7 @@ Devvit.addTrigger({
     },
 });
 // Modmail Helper
-async function sendModmail(postId, body, context) {
+async function sendModmail(postId, body, context, post) {
     const convId = await context.redis.get(`modmail_conv:${postId}`);
     if (convId) {
         try {
@@ -310,9 +322,10 @@ async function sendModmail(postId, body, context) {
     }
     try {
         const currentSubreddit = await context.reddit.getCurrentSubreddit();
+        const subject = `SafeComments for ${post.title}`;
         const newConv = await context.reddit.modMail.createConversation({
             subredditName: currentSubreddit.name,
-            subject: 'SaferCommentsModmail',
+            subject: subject,
             body: body,
         });
         if (newConv && newConv.conversation?.id) {
