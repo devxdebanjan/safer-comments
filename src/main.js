@@ -43,14 +43,28 @@ Devvit.addSettings([
         defaultValue: 1,
     },
     {
-        type: 'select',
-        name: 'old_post_action',
-        label: 'Old Post Action',
-        options: [
-            { label: 'Modmail', value: 'modmail' },
-            { label: 'Modqueue', value: 'modqueue' },
-        ],
-        defaultValue: ['modmail'],
+        type: 'number',
+        name: 'global_cooldown_hours',
+        label: 'Global Cooldown Period (Hours)',
+        defaultValue: 24,
+    },
+    {
+        type: 'boolean',
+        name: 'global_disable_static',
+        label: 'Globally Disable Static Notifiers',
+        defaultValue: false,
+    },
+    {
+        type: 'boolean',
+        name: 'global_disable_velocity',
+        label: 'Globally Disable Velocity Notifiers',
+        defaultValue: false,
+    },
+    {
+        type: 'boolean',
+        name: 'global_disable_old_post',
+        label: 'Globally Disable Old Post Notifiers',
+        defaultValue: false,
     },
 ]);
 // Helper to convert window string to ms
@@ -119,6 +133,34 @@ const notifierForm = Devvit.createForm((data) => {
     });
     context.ui.showToast('Custom Notifier configuration applied to this post!');
 });
+const untrackForm = Devvit.createForm({
+    title: 'Untrack Notifiers on Post',
+    fields: [
+        {
+            name: 'untrackType',
+            label: 'Select the notifier to stop tracking',
+            type: 'select',
+            options: [
+                { label: 'Static Notifier', value: 'static' },
+                { label: 'Velocity Notifier', value: 'velocity' },
+                { label: 'Old Post Notifier', value: 'old_post' },
+                { label: 'All Notifiers', value: 'all' },
+            ],
+            required: true,
+        },
+    ],
+}, async (event, context) => {
+    const postId = context.postId;
+    const selection = event.values.untrackType;
+    const type = selection[0];
+    if (type === 'static' || type === 'all')
+        await context.redis.hSet(`config:${postId}`, { static_untracked: 'true' });
+    if (type === 'velocity' || type === 'all')
+        await context.redis.hSet(`config:${postId}`, { velocity_untracked: 'true' });
+    if (type === 'old_post' || type === 'all')
+        await context.redis.hSet(`config:${postId}`, { old_post_untracked: 'true' });
+    context.ui.showToast(`Successfully untracked: ${type.replace('_', ' ')}`);
+});
 // 3. UI Menus
 Devvit.addMenuItem({
     location: 'post',
@@ -167,26 +209,16 @@ Devvit.addMenuItem({
         await context.redis.del(`dead_lock:${postId}`);
         await context.redis.del(`dead_count:${postId}`);
         await context.redis.del(`velocity:${postId}`);
-        context.ui.showToast('All 24-hour locks and counters cleared. Monitoring restarted.');
+        context.ui.showToast('All cooldown locks and counters cleared. Monitoring restarted.');
     },
 });
 Devvit.addMenuItem({
     location: 'post',
-    label: 'Untrack: Static Notifier',
+    label: 'Untrack Notifications',
     forUserType: 'moderator',
-    onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { static_untracked: 'true' }); c.ui.showToast('Static Tracking Disabled'); }
-});
-Devvit.addMenuItem({
-    location: 'post',
-    label: 'Untrack: Velocity Notifier',
-    forUserType: 'moderator',
-    onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { velocity_untracked: 'true' }); c.ui.showToast('Velocity Tracking Disabled'); }
-});
-Devvit.addMenuItem({
-    location: 'post',
-    label: 'Untrack: Old Post Notifier',
-    forUserType: 'moderator',
-    onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { old_post_untracked: 'true' }); c.ui.showToast('Old Post Tracking Disabled'); }
+    onPress: async (event, context) => {
+        context.ui.showForm(untrackForm);
+    },
 });
 // 4. Core Core Trigger Event
 Devvit.addTrigger({
@@ -202,9 +234,12 @@ Devvit.addTrigger({
         const config = await context.redis.hGetAll(`config:${postId}`);
         const oldPostWindowSetting = settings.old_post_window?.[0] || '30_days';
         const oldPostWindowMs = getOldPostWindowMs(oldPostWindowSetting);
+        const cooldownHours = Number(settings.global_cooldown_hours ?? 24);
+        const safeCooldownHours = Math.max(0, Math.min(24, isNaN(cooldownHours) ? 24 : cooldownHours));
+        const cooldownMs = safeCooldownHours * 60 * 60 * 1000;
         // Phase 1: Old Post Evaluation
         if (postAgeMs > oldPostWindowMs) {
-            if (config.old_post_untracked === 'true')
+            if (settings.global_disable_old_post === true || config.old_post_untracked === 'true')
                 return; // Exit if untracked
             const lockExists = await context.redis.get(`dead_lock:${postId}`);
             if (lockExists)
@@ -212,23 +247,17 @@ Devvit.addTrigger({
             const currentDeadCount = await context.redis.incrBy(`dead_count:${postId}`, 1);
             const threshold = Number(settings.old_post_comment_threshold) || 1;
             if (currentDeadCount >= threshold) {
-                // Strict 24-hour lock
-                await context.redis.set(`dead_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+                // Strict cooldown lock
+                await context.redis.set(`dead_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
                 await context.redis.del(`dead_count:${postId}`);
-                const action = settings.old_post_action?.[0] || 'modmail';
-                if (action === 'modqueue') {
-                    await context.reddit.remove(commentId, false);
-                }
-                else {
-                    const messageBody = `A dead post has received comments exceeding the threshold.\n\nPost: https://reddit.com${post.permalink}`;
-                    await sendModmail(postId, messageBody, context);
-                }
+                const messageBody = `A dead post has received comments exceeding the threshold.\n\nPost: https://reddit.com${post.permalink}`;
+                await sendModmail(postId, messageBody, context);
             }
         }
         // Phase 2: Variable Notifier Evaluation (Static & Velocity)
         else {
             // 2A. Static Multi-Stage Evaluation
-            if (config.static_untracked !== 'true') {
+            if (settings.global_disable_static !== true && config.static_untracked !== 'true') {
                 const staticThreshStr = config.static_thresholds || settings.default_static_thresholds || '20, 50, 100';
                 const staticArr = staticThreshStr.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
                 const currentStage = Number(config.static_stage || '0');
@@ -243,7 +272,7 @@ Devvit.addTrigger({
                 }
             }
             // 2B. Velocity Evaluation
-            if (config.velocity_untracked !== 'true') {
+            if (settings.global_disable_velocity !== true && config.velocity_untracked !== 'true') {
                 const velThresh = config.velocity_threshold ? Number(config.velocity_threshold) : Number(settings.default_velocity_threshold || 10);
                 const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : Number(settings.default_velocity_window || 60) * 60 * 1000;
                 if (velWinMs > 0 && velThresh > 0) {
@@ -253,8 +282,8 @@ Devvit.addTrigger({
                         await context.redis.zRemRangeByScore(`velocity:${postId}`, 0, Date.now() - velWinMs);
                         const count = await context.redis.zCard(`velocity:${postId}`);
                         if (count >= velThresh) {
-                            // Strict 24-hour lock instead of window lock
-                            await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+                            // Strict cooldown lock instead of window lock
+                            await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
                             const messageBody = `Velocity threshold (${velThresh} comments in ${velWinMs / 60000} mins) reached!\n\nPost: https://reddit.com${post.permalink}`;
                             await sendModmail(postId, messageBody, context);
                         }
