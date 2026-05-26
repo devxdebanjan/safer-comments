@@ -5,8 +5,26 @@ Devvit.configure({
   redis: true,
 });
 
-// App settings
+// 1. App settings (Global Defaults)
 Devvit.addSettings([
+  {
+    type: 'string',
+    name: 'default_static_thresholds',
+    label: 'Default Static Thresholds (comma-separated)',
+    defaultValue: '20, 50, 100',
+  },
+  {
+    type: 'number',
+    name: 'default_velocity_threshold',
+    label: 'Default Velocity Threshold (comments)',
+    defaultValue: 10,
+  },
+  {
+    type: 'number',
+    name: 'default_velocity_window',
+    label: 'Default Velocity Window (minutes)',
+    defaultValue: 60,
+  },
   {
     type: 'select',
     name: 'old_post_window',
@@ -51,132 +69,174 @@ function getOldPostWindowMs(windowStr: string): number {
   }
 }
 
-// Config form
+// 2. Dynamic Post-Level Configuration Form
 const notifierForm = Devvit.createForm(
-  {
-    title: 'Set Post Comment Notifier',
-    fields: [
-      {
-        name: 'onCommentNumber',
-        label: 'Threshold Count of Comments',
-        type: 'number',
-        required: true,
-      },
-      {
-        name: 'withinTime',
-        label: 'Rolling Time Window in Minutes (0 for infinity)',
-        type: 'number',
-        required: true,
-      },
-    ],
+  (data: any) => {
+    return {
+      title: 'Configure Post Notifier',
+      fields: [
+        {
+          name: 'staticThresholds',
+          label: 'Static Thresholds (comma-separated)',
+          type: 'string',
+          required: true,
+          defaultValue: data.staticStr,
+        },
+        {
+          name: 'velocityThreshold',
+          label: 'Velocity Threshold (comments)',
+          type: 'number',
+          required: true,
+          defaultValue: data.velocityThreshold,
+        },
+        {
+          name: 'velocityWindow',
+          label: 'Velocity Window (minutes)',
+          type: 'number',
+          required: true,
+          defaultValue: data.velocityWindow,
+        },
+      ],
+    };
   },
   async (event, context) => {
-    console.log(`[Form] Form submitted with values:`, event.values);
-    const threshold = Number(event.values.onCommentNumber);
-    const withinTimeMinutes = Number(event.values.withinTime);
+    const staticInput = (event.values.staticThresholds as string) || '';
+    const staticArr = staticInput.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
     
-    if (isNaN(threshold) || threshold < 1) {
-      context.ui.showToast('Threshold must be at least 1.');
+    if (staticArr.length === 0) {
+      context.ui.showToast('Invalid Static Thresholds format. Use numbers separated by commas.');
+      return;
+    }
+    
+    staticArr.sort((a, b) => a - b); // Ensure ascending order
+    
+    const velThresh = Number(event.values.velocityThreshold);
+    const velWinMin = Number(event.values.velocityWindow);
+
+    if (isNaN(velThresh) || isNaN(velWinMin) || velThresh < 1 || velWinMin < 1) {
+      context.ui.showToast('Velocity threshold and window must be valid numbers greater than 0.');
       return;
     }
 
-    const windowMs = isNaN(withinTimeMinutes) ? 0 : withinTimeMinutes * 60 * 1000;
     const postId = context.postId!;
-
+    
+    // Save custom configuration and ensure untrack flags are reset if manually re-configured
     await context.redis.hSet(`config:${postId}`, {
-      threshold: threshold.toString(),
-      window_ms: windowMs.toString(),
-      triggered: 'false',
+      static_thresholds: staticArr.join(','),
+      static_stage: '0', 
+      static_untracked: 'false',
+      velocity_threshold: velThresh.toString(),
+      velocity_window_ms: (velWinMin * 60 * 1000).toString(),
+      velocity_untracked: 'false',
     });
 
-    context.ui.showToast('Comment Notifier successfully configured for this post!');
+    context.ui.showToast('Custom Notifier configuration applied to this post!');
   }
 );
 
-// Menu item
+// 3. UI Menus
 Devvit.addMenuItem({
   location: 'post',
   label: 'Configure Comment Notifier',
   forUserType: 'moderator',
   onPress: async (event, context) => {
-    context.ui.showForm(notifierForm);
+    const postId = context.postId!;
+    const config = await context.redis.hGetAll(`config:${postId}`);
+    const settings = await context.settings.getAll();
+
+    // Pull custom config OR fall back to global settings to pre-populate form
+    const currentStatic = config.static_thresholds || (settings.default_static_thresholds as string) || '20, 50, 100';
+    const currentVelThresh = config.velocity_threshold ? Number(config.velocity_threshold) : (settings.default_velocity_threshold as number) || 10;
+    const currentVelWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : ((settings.default_velocity_window as number) || 60) * 60000;
+
+    context.ui.showForm(notifierForm, {
+      staticStr: currentStatic,
+      velocityThreshold: currentVelThresh,
+      velocityWindow: currentVelWinMs / 60000,
+    });
   },
 });
 
-// Menu item to check current configuration
 Devvit.addMenuItem({
   location: 'post',
   label: 'View Notifier Status',
-  forUserType: 'moderator', // Ensures only mods see this
+  forUserType: 'moderator',
   onPress: async (event, context) => {
     const postId = context.postId!;
-    
-    // Fetch the config from Redis
     const config = await context.redis.hGetAll(`config:${postId}`);
+    const settings = await context.settings.getAll();
 
-    // Check if it exists
-    if (!config || Object.keys(config).length === 0) {
-      context.ui.showToast('No active notifier configured for this post.');
-      return;
-    }
+    const staticStr = config.static_thresholds || (settings.default_static_thresholds as string) || '20, 50, 100';
+    const staticStage = config.static_stage || '0';
+    const staticStatus = config.static_untracked === 'true' ? 'Untracked' : `Stage ${staticStage} (${staticStr})`;
 
-    // Convert window_ms back to minutes for readability
-    const windowMinutes = Number(config.window_ms) / (60 * 1000);
-    const windowText = windowMinutes === 0 ? 'Infinity (Static)' : `${windowMinutes} mins`;
+    const velThresh = config.velocity_threshold || settings.default_velocity_threshold;
+    const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : ((settings.default_velocity_window as number) * 60000);
+    const velStatus = config.velocity_untracked === 'true' ? 'Untracked' : `${velThresh} cmds / ${velWinMs / 60000} mins`;
 
-    // Display the current settings
-    context.ui.showToast(
-      `Status: ${config.triggered === 'true' ? 'Triggered' : 'Active'} | Threshold: ${config.threshold} | Window: ${windowText}`
-    );
+    const oldPostStatus = config.old_post_untracked === 'true' ? 'Untracked' : 'Active';
+
+    context.ui.showToast(`Static: ${staticStatus} | Vel: ${velStatus} | Old Post: ${oldPostStatus}`);
   },
 });
 
-// ModAction listener for early clear
-Devvit.addTrigger({
-  event: 'ModAction',
-  onEvent: async (event, context) => {
-    if (event.action === 'approvecomment' || event.action === 'approve') {
-      let postId = '';
-      if (event.targetPost?.id) {
-          postId = event.targetPost.id;
-      } else if (event.targetComment?.postId) {
-          postId = event.targetComment.postId;
-      }
-
-      if (postId) {
-        await context.redis.del(`dead_lock:${postId}`);
-        await context.redis.del(`dead_count:${postId}`);
-      }
-    }
+Devvit.addMenuItem({
+  location: 'post',
+  label: 'Start Monitoring Again',
+  forUserType: 'moderator',
+  onPress: async (event, context) => {
+    const postId = context.postId!;
+    await context.redis.del(`velocity_lock:${postId}`);
+    await context.redis.del(`dead_lock:${postId}`);
+    await context.redis.del(`dead_count:${postId}`);
+    await context.redis.del(`velocity:${postId}`);
+    context.ui.showToast('All 24-hour locks and counters cleared. Monitoring restarted.');
   },
 });
 
+Devvit.addMenuItem({
+  location: 'post',
+  label: 'Untrack: Static Notifier',
+  forUserType: 'moderator',
+  onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { static_untracked: 'true' }); c.ui.showToast('Static Tracking Disabled'); }
+});
+
+Devvit.addMenuItem({
+  location: 'post',
+  label: 'Untrack: Velocity Notifier',
+  forUserType: 'moderator',
+  onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { velocity_untracked: 'true' }); c.ui.showToast('Velocity Tracking Disabled'); }
+});
+
+Devvit.addMenuItem({
+  location: 'post',
+  label: 'Untrack: Old Post Notifier',
+  forUserType: 'moderator',
+  onPress: async (e, c) => { await c.redis.hSet(`config:${c.postId}`, { old_post_untracked: 'true' }); c.ui.showToast('Old Post Tracking Disabled'); }
+});
+
+
+// 4. Core Core Trigger Event
 Devvit.addTrigger({
   event: 'CommentSubmit',
   onEvent: async (event, context) => {
-    console.log(`[CommentSubmit] Raw event fired. Comment: ${event.comment?.id}, Post: ${event.post?.id}`);
-    if (!event.comment || !event.post) {
-      console.log(`[CommentSubmit] Missing comment or post object. Aborting.`);
-      return;
-    }
+    if (!event.comment || !event.post) return;
     const postId = event.post.id;
     const commentId = event.comment.id;
-    console.log(`[CommentSubmit] Triggered for comment ${commentId} on post ${postId}`);
 
-    // 1. Fetch Post Context
     const post = await context.reddit.getPostById(postId);
-    
-    // 2. Calculate Post Age
     const postAgeMs = Date.now() - post.createdAt.getTime();
+    
     const settings = await context.settings.getAll();
+    const config = await context.redis.hGetAll(`config:${postId}`);
+    
     const oldPostWindowSetting = (settings.old_post_window as string[])?.[0] || '30_days';
     const oldPostWindowMs = getOldPostWindowMs(oldPostWindowSetting);
 
-    // 3. Evaluate Mode
+    // Phase 1: Old Post Evaluation
     if (postAgeMs > oldPostWindowMs) {
-      // Dead Post Rescue Logic
-      await context.redis.del(`config:${postId}`);
-      
+      if (config.old_post_untracked === 'true') return; // Exit if untracked
+
       const lockExists = await context.redis.get(`dead_lock:${postId}`);
       if (lockExists) return;
 
@@ -184,57 +244,68 @@ Devvit.addTrigger({
       const threshold = Number(settings.old_post_comment_threshold) || 1;
 
       if (currentDeadCount >= threshold) {
+        // Strict 24-hour lock
         await context.redis.set(`dead_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + 24 * 60 * 60 * 1000) });
-        await context.redis.del(`dead_count:${postId}`); // Reset counter for the next wave
+        await context.redis.del(`dead_count:${postId}`); 
         
         const action = (settings.old_post_action as string[])?.[0] || 'modmail';
         if (action === 'modqueue') {
           await context.reddit.remove(commentId, false);
         } else {
-          // modmail
           const messageBody = `A dead post has received comments exceeding the threshold.\n\nPost: https://reddit.com${post.permalink}`;
           await sendModmail(postId, messageBody, context);
         }
       }
-    } else {
-      // Variable Notifier Logic
-      const config = await context.redis.hGetAll(`config:${postId}`);
-      if (!config || Object.keys(config).length === 0 || config.triggered === 'true') return;
+    } 
+    // Phase 2: Variable Notifier Evaluation (Static & Velocity)
+    else {
+      // 2A. Static Multi-Stage Evaluation
+      if (config.static_untracked !== 'true') {
+        const staticThreshStr = config.static_thresholds || (settings.default_static_thresholds as string) || '20, 50, 100';
+        const staticArr = staticThreshStr.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
+        const currentStage = Number(config.static_stage || '0');
 
-      const threshold = Number(config.threshold);
-      const windowMs = Number(config.window_ms);
-
-      if (windowMs > 0) {
-        // Dynamic Velocity
-        const lockExists = await context.redis.get(`velocity_lock:${postId}`);
-        if (lockExists) return;
-
-        await context.redis.zAdd(`velocity:${postId}`, { score: Date.now(), member: commentId });
-        await context.redis.zRemRangeByScore(`velocity:${postId}`, 0, Date.now() - windowMs);
-        
-        const count = await context.redis.zCard(`velocity:${postId}`);
-        if (count >= threshold) {
-          await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + windowMs) });
-          const messageBody = `Velocity threshold reached for post!\n\nPost: https://reddit.com${post.permalink}`;
-          await sendModmail(postId, messageBody, context);
+        if (currentStage < staticArr.length) {
+          const target = staticArr[currentStage];
+          if (post.numberOfComments >= target) {
+            // Advance the stage
+            await context.redis.hSet(`config:${postId}`, { static_stage: (currentStage + 1).toString() });
+            const messageBody = `Static threshold Stage ${currentStage + 1} (${target} comments) reached for post!\n\nPost: https://reddit.com${post.permalink}`;
+            await sendModmail(postId, messageBody, context);
+          }
         }
-      } else {
-        // Static Threshold
-        if (post.numberOfComments >= threshold) {
-          await context.redis.hSet(`config:${postId}`, { triggered: 'true' });
-          const messageBody = `Static threshold reached for post!\n\nPost: https://reddit.com${post.permalink}`;
-          await sendModmail(postId, messageBody, context);
+      }
+
+      // 2B. Velocity Evaluation
+      if (config.velocity_untracked !== 'true') {
+        const velThresh = config.velocity_threshold ? Number(config.velocity_threshold) : Number(settings.default_velocity_threshold || 10);
+        const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : Number(settings.default_velocity_window || 60) * 60 * 1000;
+
+        if (velWinMs > 0 && velThresh > 0) {
+          const lockExists = await context.redis.get(`velocity_lock:${postId}`);
+          
+          if (!lockExists) {
+            await context.redis.zAdd(`velocity:${postId}`, { score: Date.now(), member: commentId });
+            await context.redis.zRemRangeByScore(`velocity:${postId}`, 0, Date.now() - velWinMs);
+            
+            const count = await context.redis.zCard(`velocity:${postId}`);
+            if (count >= velThresh) {
+              // Strict 24-hour lock instead of window lock
+              await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + 24 * 60 * 60 * 1000) });
+              const messageBody = `Velocity threshold (${velThresh} comments in ${velWinMs / 60000} mins) reached!\n\nPost: https://reddit.com${post.permalink}`;
+              await sendModmail(postId, messageBody, context);
+            }
+          }
         }
       }
     }
   },
 });
 
+// Modmail Helper
 async function sendModmail(postId: string, body: string, context: any) {
-  console.log(`[Modmail] Attempting to send modmail for post ${postId}`);
   const convId = await context.redis.get(`modmail_conv:${postId}`);
   if (convId) {
-    console.log(`[Modmail] Replying to existing conversation: ${convId}`);
     try {
       await context.reddit.modMail.reply({
         conversationId: convId,
@@ -248,20 +319,14 @@ async function sendModmail(postId: string, body: string, context: any) {
 
   try {
     const currentSubreddit = await context.reddit.getCurrentSubreddit();
-    console.log(`[Modmail] Creating new conversation in subreddit: ${currentSubreddit.name}`);
-    
     const newConv = await context.reddit.modMail.createConversation({
       subredditName: currentSubreddit.name,
       subject: 'SaferCommentsModmail',
       body: body,
-      //to: currentSubreddit.name,
     });
     
     if (newConv && newConv.conversation?.id) {
-      console.log(`[Modmail] Successfully created conversation: ${newConv.conversation.id}`);
       await context.redis.set(`modmail_conv:${postId}`, newConv.conversation.id);
-    } else {
-      console.log(`[Modmail] Conversation created but no ID returned?`);
     }
   } catch (error) {
     console.error(`[Modmail] Critical error creating modmail:`, error);
