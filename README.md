@@ -13,7 +13,7 @@ The app monitors threads using three distinct evaluation systems, each designed 
 
 * **Static Notifier**: Evaluates total comment volume. It alerts moderators when a post crosses specific, progressive milestones (e.g., 20, then 50, then 100 comments). This is useful for keeping an eye on naturally growing, popular threads.
 * **Velocity Notifier**: Evaluates comment speed. It alerts moderators when a post receives a rapid influx of comments in a short time frame (e.g., 10 comments in 5 minutes). This is a critical defense against sudden brigades or viral controversy.
-* **Old Post Notifier**: Evaluates post age. It watches "dead" or archived threads. If a post older than a designated timeframe (e.g., 30 days) suddenly receives a comment, the app flags it. This catches spam and late rule-breaking.
+* **Old Post Notifier**: Evaluates post age. It watches "dead" or archived threads. If a post older than a designated timeframe (e.g., 30 days) suddenly receives a certain number of new comments, the app flags it. This catches spam and late rule-breaking.
 
 ## 4. Ultimate Configurability
 Every community is different, so Safer Comments is built with deep modularity in mind.
