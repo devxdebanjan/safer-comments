@@ -161,33 +161,43 @@ const notifierForm = Devvit.createForm(
 );
 
 const untrackForm = Devvit.createForm(
-  {
-    title: 'Untrack Notifiers on Post',
+  (data: any) => ({
+    title: 'Manage Notifier Tracking',
     fields: [
       {
-        name: 'untrackType',
-        label: 'Select the notifier to stop tracking',
-        type: 'select',
-        options: [
-          { label: 'Static Notifier', value: 'static' },
-          { label: 'Velocity Notifier', value: 'velocity' },
-          { label: 'Old Post Notifier', value: 'old_post' },
-          { label: 'All Notifiers', value: 'all' },
-        ],
-        required: true,
+        name: 'trackStatic',
+        label: 'Track Static Notifier',
+        type: 'boolean',
+        defaultValue: data?.trackStatic ?? true,
+      },
+      {
+        name: 'trackVelocity',
+        label: 'Track Velocity Notifier',
+        type: 'boolean',
+        defaultValue: data?.trackVelocity ?? true,
+      },
+      {
+        name: 'trackOldPost',
+        label: 'Track Old Post Notifier',
+        type: 'boolean',
+        defaultValue: data?.trackOldPost ?? true,
       },
     ],
-  },
+  }),
   async (event, context) => {
     const postId = context.postId!;
-    const selection = event.values.untrackType as string[];
-    const type = selection[0];
     
-    if (type === 'static' || type === 'all') await context.redis.hSet(`config:${postId}`, { static_untracked: 'true' });
-    if (type === 'velocity' || type === 'all') await context.redis.hSet(`config:${postId}`, { velocity_untracked: 'true' });
-    if (type === 'old_post' || type === 'all') await context.redis.hSet(`config:${postId}`, { old_post_untracked: 'true' });
+    const trackStatic = !!event.values.trackStatic;
+    const trackVelocity = !!event.values.trackVelocity;
+    const trackOldPost = !!event.values.trackOldPost;
     
-    context.ui.showToast(`Successfully untracked: ${type.replace('_', ' ')}`);
+    await context.redis.hSet(`config:${postId}`, { 
+      static_untracked: (!trackStatic).toString(),
+      velocity_untracked: (!trackVelocity).toString(),
+      old_post_untracked: (!trackOldPost).toString()
+    });
+    
+    context.ui.showToast('Tracking preferences updated successfully!');
   }
 );
 
@@ -253,10 +263,21 @@ Devvit.addMenuItem({
 
 Devvit.addMenuItem({
   location: 'post',
-  label: 'Untrack Notifications',
+  label: 'Manage Notifications Tracking',
   forUserType: 'moderator',
   onPress: async (event, context) => {
-    context.ui.showForm(untrackForm);
+    const postId = context.postId!;
+    const config = await context.redis.hGetAll(`config:${postId}`);
+    
+    const trackStatic = config.static_untracked !== 'true';
+    const trackVelocity = config.velocity_untracked !== 'true';
+    const trackOldPost = config.old_post_untracked !== 'true';
+
+    context.ui.showForm(untrackForm, {
+      trackStatic,
+      trackVelocity,
+      trackOldPost,
+    });
   },
 });
 
