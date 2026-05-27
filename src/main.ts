@@ -1,4 +1,7 @@
 import { Devvit } from '@devvit/public-api';
+import { appSettings } from './settings.js';
+import { notifierForm, untrackForm } from './forms.js';
+import { getOldPostWindowMs, sendModmail } from './utils.js';
 
 Devvit.configure({
   redditAPI: true,
@@ -6,202 +9,9 @@ Devvit.configure({
 });
 
 // 1. App settings (Global Defaults)
-Devvit.addSettings([
-  {
-    type: 'string',
-    name: 'default_static_thresholds',
-    label: 'Default Static Thresholds (comma-separated)',
-    defaultValue: '20, 50, 100',
-  },
-  {
-    type: 'number',
-    name: 'default_velocity_threshold',
-    label: 'Default Velocity Threshold (comments)',
-    defaultValue: 10,
-  },
-  {
-    type: 'number',
-    name: 'default_velocity_window',
-    label: 'Default Velocity Window (minutes)',
-    defaultValue: 60,
-  },
-  {
-    type: 'select',
-    name: 'old_post_window',
-    label: 'Old Post Window',
-    options: [
-      { label: '15 Days', value: '15_days' },
-      { label: '30 Days', value: '30_days' },
-      { label: '3 Months', value: '3_months' },
-      { label: '6 Months', value: '6_months' },
-      { label: '1 Year', value: '1_year' },
-    ],
-    defaultValue: ['30_days'],
-  },
-  {
-    type: 'number',
-    name: 'old_post_comment_threshold',
-    label: 'Old Post Comment Threshold',
-    defaultValue: 1,
-  },
-  {
-    type: 'number',
-    name: 'global_cooldown_hours',
-    label: 'Global Cooldown Period (Hours)',
-    defaultValue: 24,
-  },
-  {
-    type: 'select',
-    name: 'global_status_static',
-    label: 'Static Notifier Status (Global)',
-    options: [
-      { label: 'Enabled', value: 'enabled' },
-      { label: 'Disabled', value: 'disabled' },
-    ],
-    defaultValue: ['enabled'],
-  },
-  {
-    type: 'select',
-    name: 'global_status_velocity',
-    label: 'Velocity Notifier Status (Global)',
-    options: [
-      { label: 'Enabled', value: 'enabled' },
-      { label: 'Disabled', value: 'disabled' },
-    ],
-    defaultValue: ['enabled'],
-  },
-  {
-    type: 'select',
-    name: 'global_status_old_post',
-    label: 'Old Post Notifier Status (Global)',
-    options: [
-      { label: 'Enabled', value: 'enabled' },
-      { label: 'Disabled', value: 'disabled' },
-    ],
-    defaultValue: ['enabled'],
-  },
-]);
+Devvit.addSettings(appSettings);
 
-// Helper to convert window string to ms
-function getOldPostWindowMs(windowStr: string): number {
-  const daysMs = 24 * 60 * 60 * 1000;
-  switch (windowStr) {
-    case '15_days': return 15 * daysMs;
-    case '30_days': return 30 * daysMs;
-    case '3_months': return 90 * daysMs;
-    case '6_months': return 180 * daysMs;
-    case '1_year': return 365 * daysMs;
-    default: return 30 * daysMs;
-  }
-}
-
-// 2. Dynamic Post-Level Configuration Form
-const notifierForm = Devvit.createForm(
-  (data: any) => {
-    return {
-      title: 'Configure Post Notifier',
-      fields: [
-        {
-          name: 'staticThresholds',
-          label: 'Static Thresholds (comma-separated)',
-          type: 'string',
-          required: true,
-          defaultValue: data.staticStr,
-        },
-        {
-          name: 'velocityThreshold',
-          label: 'Velocity Threshold (comments)',
-          type: 'number',
-          required: true,
-          defaultValue: data.velocityThreshold,
-        },
-        {
-          name: 'velocityWindow',
-          label: 'Velocity Window (minutes)',
-          type: 'number',
-          required: true,
-          defaultValue: data.velocityWindow,
-        },
-      ],
-    };
-  },
-  async (event, context) => {
-    const staticInput = (event.values.staticThresholds as string) || '';
-    const staticArr = staticInput.split(',').map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
-    
-    if (staticArr.length === 0) {
-      context.ui.showToast('Invalid Static Thresholds format. Use numbers separated by commas.');
-      return;
-    }
-    
-    staticArr.sort((a, b) => a - b); // Ensure ascending order
-    
-    const velThresh = Number(event.values.velocityThreshold);
-    const velWinMin = Number(event.values.velocityWindow);
-
-    if (isNaN(velThresh) || isNaN(velWinMin) || velThresh < 1 || velWinMin < 1) {
-      context.ui.showToast('Velocity threshold and window must be valid numbers greater than 0.');
-      return;
-    }
-
-    const postId = context.postId!;
-    
-    // Save custom configuration and ensure untrack flags are reset if manually re-configured
-    await context.redis.hSet(`config:${postId}`, {
-      static_thresholds: staticArr.join(','),
-      static_stage: '0', 
-      static_untracked: 'false',
-      velocity_threshold: velThresh.toString(),
-      velocity_window_ms: (velWinMin * 60 * 1000).toString(),
-      velocity_untracked: 'false',
-    });
-
-    context.ui.showToast('Custom Notifier configuration applied to this post!');
-  }
-);
-
-const untrackForm = Devvit.createForm(
-  (data: any) => ({
-    title: 'Manage Notifier Tracking',
-    fields: [
-      {
-        name: 'trackStatic',
-        label: 'Track Static Notifier',
-        type: 'boolean',
-        defaultValue: data?.trackStatic ?? true,
-      },
-      {
-        name: 'trackVelocity',
-        label: 'Track Velocity Notifier',
-        type: 'boolean',
-        defaultValue: data?.trackVelocity ?? true,
-      },
-      {
-        name: 'trackOldPost',
-        label: 'Track Old Post Notifier',
-        type: 'boolean',
-        defaultValue: data?.trackOldPost ?? true,
-      },
-    ],
-  }),
-  async (event, context) => {
-    const postId = context.postId!;
-    
-    const trackStatic = !!event.values.trackStatic;
-    const trackVelocity = !!event.values.trackVelocity;
-    const trackOldPost = !!event.values.trackOldPost;
-    
-    await context.redis.hSet(`config:${postId}`, { 
-      static_untracked: (!trackStatic).toString(),
-      velocity_untracked: (!trackVelocity).toString(),
-      old_post_untracked: (!trackOldPost).toString()
-    });
-    
-    context.ui.showToast('Tracking preferences updated successfully!');
-  }
-);
-
-// 3. UI Menus
+// 2. UI Menus
 Devvit.addMenuItem({
   location: 'post',
   label: 'Configure Comment Notifier',
@@ -281,9 +91,7 @@ Devvit.addMenuItem({
   },
 });
 
-
-
-// 4. Core Core Trigger Event
+// 3. Core Trigger Event
 Devvit.addTrigger({
   event: 'CommentSubmit',
   onEvent: async (event, context) => {
@@ -366,37 +174,5 @@ Devvit.addTrigger({
     }
   },
 });
-
-// Modmail Helper
-async function sendModmail(postId: string, body: string, context: any, post: any) {
-  const convId = await context.redis.get(`modmail_conv:${postId}`);
-  if (convId) {
-    try {
-      await context.reddit.modMail.reply({
-        conversationId: convId,
-        body: body,
-      });
-      return;
-    } catch (e) {
-      console.error('[Modmail] Failed to reply to existing modmail, creating new one.', e);
-    }
-  }
-
-  try {
-    const currentSubreddit = await context.reddit.getCurrentSubreddit();
-    const subject = `SafeComments for ${post.title}`;
-    const newConv = await context.reddit.modMail.createConversation({
-      subredditName: currentSubreddit.name,
-      subject: subject,
-      body: body,
-    });
-    
-    if (newConv && newConv.conversation?.id) {
-      await context.redis.set(`modmail_conv:${postId}`, newConv.conversation.id);
-    }
-  } catch (error) {
-    console.error(`[Modmail] Critical error creating modmail:`, error);
-  }
-}
 
 export default Devvit;
