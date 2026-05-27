@@ -44,18 +44,26 @@ Devvit.addMenuItem({
     console.log(`[Menu] Mod checked Notifier Status for post ${postId}`);
     const config = await context.redis.hGetAll(`config:${postId}`);
     const settings = await context.settings.getAll();
+    const post = await context.reddit.getPostById(postId);
 
-    const staticStr = config.static_thresholds || (settings.default_static_thresholds as string) || '20, 50, 100';
-    const staticStage = config.static_stage || '0';
-    const staticStatus = config.static_untracked === 'true' ? 'Untracked' : `Stage ${staticStage} (${staticStr})`;
+    const postAgeMs = Date.now() - post.createdAt.getTime();
+    const oldPostWindowSetting = (settings.old_post_window as string[])?.[0] || '30_days';
+    const oldPostWindowMs = getOldPostWindowMs(oldPostWindowSetting);
 
-    const velThresh = config.velocity_threshold || settings.default_velocity_threshold;
-    const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : ((settings.default_velocity_window as number) * 60000);
-    const velStatus = config.velocity_untracked === 'true' ? 'Untracked' : `${velThresh} cmds / ${velWinMs / 60000} mins`;
+    if (postAgeMs > oldPostWindowMs) {
+      const oldPostStatus = config.old_post_untracked === 'true' ? 'Untracked' : 'Tracked';
+      context.ui.showToast(`Old Post tracking: ${oldPostStatus}`);
+    } else {
+      const staticStr = config.static_thresholds || (settings.default_static_thresholds as string) || '20, 50, 100';
+      const staticStage = config.static_stage || '0';
+      const staticStatus = config.static_untracked === 'true' ? 'Untracked' : `Stage ${staticStage} (${staticStr})`;
 
-    const oldPostStatus = config.old_post_untracked === 'true' ? 'Untracked' : 'Active';
+      const velThresh = config.velocity_threshold || settings.default_velocity_threshold;
+      const velWinMs = config.velocity_window_ms ? Number(config.velocity_window_ms) : ((settings.default_velocity_window as number) * 60000);
+      const velStatus = config.velocity_untracked === 'true' ? 'Untracked' : `${velThresh} cmds / ${velWinMs / 60000} mins`;
 
-    context.ui.showToast(`Static: ${staticStatus} | Vel: ${velStatus} | Old Post: ${oldPostStatus}`);
+      context.ui.showToast(`Static: ${staticStatus} | Vel: ${velStatus}`);
+    }
   },
 });
 
