@@ -18,6 +18,7 @@ Devvit.addMenuItem({
   forUserType: 'moderator',
   onPress: async (event, context) => {
     const postId = context.postId!;
+    console.log(`[Menu] Mod opened Configure Comment Notifier for post ${postId}`);
     const config = await context.redis.hGetAll(`config:${postId}`);
     const settings = await context.settings.getAll();
 
@@ -40,6 +41,7 @@ Devvit.addMenuItem({
   forUserType: 'moderator',
   onPress: async (event, context) => {
     const postId = context.postId!;
+    console.log(`[Menu] Mod checked Notifier Status for post ${postId}`);
     const config = await context.redis.hGetAll(`config:${postId}`);
     const settings = await context.settings.getAll();
 
@@ -63,6 +65,7 @@ Devvit.addMenuItem({
   forUserType: 'moderator',
   onPress: async (event, context) => {
     const postId = context.postId!;
+    console.log(`[Menu] Mod restarted monitoring for post ${postId}`);
     await context.redis.del(`velocity_lock:${postId}`);
     await context.redis.del(`dead_lock:${postId}`);
     await context.redis.del(`dead_count:${postId}`);
@@ -77,6 +80,7 @@ Devvit.addMenuItem({
   forUserType: 'moderator',
   onPress: async (event, context) => {
     const postId = context.postId!;
+    console.log(`[Menu] Mod opened Manage Notifications Tracking for post ${postId}`);
     const config = await context.redis.hGetAll(`config:${postId}`);
     
     const trackStatic = config.static_untracked !== 'true';
@@ -98,6 +102,8 @@ Devvit.addTrigger({
     if (!event.comment || !event.post) return;
     const postId = event.post.id;
     const commentId = event.comment.id;
+    
+    console.log(`[Trigger] New comment ${commentId} on post ${postId}. Processing...`);
 
     const post = await context.reddit.getPostById(postId);
     const postAgeMs = Date.now() - post.createdAt.getTime();
@@ -114,15 +120,24 @@ Devvit.addTrigger({
 
     // Phase 1: Old Post Evaluation
     if (postAgeMs > oldPostWindowMs) {
-      if ((settings.global_status_old_post as string[])?.[0] === 'disabled' || config.old_post_untracked === 'true') return; // Exit if untracked
+      console.log(`[Trigger] Post ${postId} is older than ${oldPostWindowMs}ms. Evaluating Old Post rules.`);
+      if ((settings.global_status_old_post as string[])?.[0] === 'disabled' || config.old_post_untracked === 'true') {
+        console.log(`[Trigger] Old post notifier disabled or untracked for ${postId}. Exiting.`);
+        return; // Exit if untracked
+      }
 
       const lockExists = await context.redis.get(`dead_lock:${postId}`);
-      if (lockExists) return;
+      if (lockExists) {
+        console.log(`[Trigger] Cooldown lock exists for dead post ${postId}. Exiting.`);
+        return;
+      }
 
       const currentDeadCount = await context.redis.incrBy(`dead_count:${postId}`, 1);
+      console.log(`[Trigger] Dead post comment count for ${postId}: ${currentDeadCount}`);
       const threshold = Number(settings.old_post_comment_threshold) || 1;
 
       if (currentDeadCount >= threshold) {
+        console.log(`[Trigger] Dead post comment threshold (${threshold}) reached for ${postId}. Locking for ${cooldownMs}ms and alerting.`);
         // Strict cooldown lock
         await context.redis.set(`dead_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
         await context.redis.del(`dead_count:${postId}`); 
@@ -140,7 +155,9 @@ Devvit.addTrigger({
 
         if (currentStage < staticArr.length) {
           const target = staticArr[currentStage];
+          console.log(`[Trigger] Evaluating static stage ${currentStage} for ${postId}. Target: ${target}, Current Comments: ${post.numberOfComments}`);
           if (post.numberOfComments >= target) {
+            console.log(`[Trigger] Static threshold stage ${currentStage + 1} reached for ${postId}. Advancing stage and alerting.`);
             // Advance the stage
             await context.redis.hSet(`config:${postId}`, { static_stage: (currentStage + 1).toString() });
             const messageBody = `Static threshold Stage ${currentStage + 1} (${target} comments) reached for post!\n\nPost: https://reddit.com${post.permalink}`;
@@ -162,7 +179,9 @@ Devvit.addTrigger({
             await context.redis.zRemRangeByScore(`velocity:${postId}`, 0, Date.now() - velWinMs);
             
             const count = await context.redis.zCard(`velocity:${postId}`);
+            console.log(`[Trigger] Evaluating velocity for ${postId}. Comments in last ${velWinMs}ms: ${count}/${velThresh}`);
             if (count >= velThresh) {
+              console.log(`[Trigger] Velocity threshold breached for ${postId}. Locking for ${cooldownMs}ms and alerting.`);
               // Strict cooldown lock instead of window lock
               await context.redis.set(`velocity_lock:${postId}`, 'locked', { expiration: new Date(Date.now() + cooldownMs) });
               const messageBody = `Velocity threshold (${velThresh} comments in ${velWinMs / 60000} mins) reached!\n\nPost: https://reddit.com${post.permalink}`;

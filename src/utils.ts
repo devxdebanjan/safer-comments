@@ -22,6 +22,7 @@ export async function sendModmail(postId: string, body: string, context: any, po
         conversationId: convId,
         body: body,
       });
+      console.log(`[Modmail] Successfully replied to existing conversation ${convId} for post ${postId}`);
       return;
     } catch (e) {
       console.error('[Modmail] Failed to reply to existing modmail, creating new one.', e);
@@ -39,6 +40,7 @@ export async function sendModmail(postId: string, body: string, context: any, po
     
     if (newConv && newConv.conversation?.id) {
       await context.redis.set(`modmail_conv:${postId}`, newConv.conversation.id);
+      console.log(`[Modmail] Created new conversation ${newConv.conversation.id} for post ${postId}`);
     }
   } catch (error) {
     console.error(`[Modmail] Critical error creating modmail:`, error);

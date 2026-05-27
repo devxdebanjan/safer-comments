@@ -60,6 +60,7 @@ export const notifierForm = Devvit.createForm(
       velocity_untracked: 'false',
     });
 
+    console.log(`[Forms] Custom configuration applied for post ${postId}`);
     context.ui.showToast('Custom Notifier configuration applied to this post!');
   }
 );
@@ -101,6 +102,7 @@ export const untrackForm = Devvit.createForm(
       old_post_untracked: (!trackOldPost).toString()
     });
     
+    console.log(`[Forms] Tracking preferences updated for post ${postId} - Static: ${trackStatic}, Velocity: ${trackVelocity}, Old Post: ${trackOldPost}`);
     context.ui.showToast('Tracking preferences updated successfully!');
   }
 );
