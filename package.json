@@ -24,7 +24,7 @@
   "devDependencies": {
     "@devvit/cli": "0.13.0",
     "@eslint/js": "^9.14.0",
-    "@types/node": "^25.9.1",
+    "@types/node": "^25.9.4",
     "@types/pluralize": "^0.0.33",
     "devvit": "0.13.0",
     "eslint": "^9.14.0",
